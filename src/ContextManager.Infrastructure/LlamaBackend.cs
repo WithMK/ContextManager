@@ -76,6 +76,47 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
         }
     }
 
+    public async Task<ContextBudget> MeasureAsync(ChatRequest request, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(15, options.TimeoutSeconds)));
+        var token = deadline.Token;
+        try
+        {
+            // Query the loaded slot, not the model's theoretical training context.
+            // Read it again after every restart, even if the public alias is unchanged.
+            var props = await client.GetFromJsonAsync<Properties>("props", Json, token);
+            if (props is not { TotalSlots: 1, DefaultGenerationSettings.ContextWindow: > 0 })
+                throw new BackendException(BackendFailure.ContextUnavailable);
+            using var template = await client.PostAsJsonAsync("apply-template",
+                new { model = options.Model, request.Messages, add_generation_prompt = true }, Json, token);
+            if (template.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+                throw new BackendException(await ClassifyAsync(template));
+            template.EnsureSuccessStatusCode();
+            var rendered = await template.Content.ReadFromJsonAsync<Rendered>(Json, token);
+            if (string.IsNullOrWhiteSpace(rendered?.Prompt))
+                throw new BackendException(BackendFailure.ContextUnavailable);
+
+            using var counted = await client.PostAsJsonAsync("tokenize",
+                new { content = rendered.Prompt, add_special = true, parse_special = true }, Json, token);
+            counted.EnsureSuccessStatusCode();
+            var result = await counted.Content.ReadFromJsonAsync<Tokenized>(Json, token);
+            if (result?.Tokens is not { Length: > 0 } ids || ids.Any(id => id < 0))
+                throw new BackendException(BackendFailure.ContextUnavailable);
+
+            return new ContextBudget(props.DefaultGenerationSettings.ContextWindow, ids.Length,
+                request.MaxTokens, options.SafetyMarginTokens);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new BackendException(BackendFailure.ContextUnavailable);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException)
+        {
+            throw new BackendException(BackendFailure.ContextUnavailable);
+        }
+    }
+
     public async Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -188,6 +229,11 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
     }
 
     private sealed record Health(string? Status);
+    private sealed record Properties(int TotalSlots, GenerationSettings? DefaultGenerationSettings);
+    private sealed record GenerationSettings(
+        [property: System.Text.Json.Serialization.JsonPropertyName("n_ctx")] int ContextWindow);
+    private sealed record Rendered(string? Prompt);
+    private sealed record Tokenized(int[]? Tokens);
     private sealed record Chunk(StreamChoice?[]? Choices, Counts? Usage, ErrorDetail? Error);
     private sealed record StreamChoice(Message? Delta, string? FinishReason);
     private sealed record ModelList(ModelEntry?[]? Data);

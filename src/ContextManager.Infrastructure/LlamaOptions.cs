@@ -8,6 +8,7 @@ public sealed class LlamaOptions
     public string Model { get; init; } = "local-chat";
     public string Alias { get; init; } = "local-chat";
     public int TimeoutSeconds { get; init; } = 120;
+    public int SafetyMarginTokens { get; init; } = 256;
     public string? ApiKey { get; init; }
 
     public static LlamaOptions FromEnvironment(int apiPort)
@@ -25,6 +26,7 @@ public sealed class LlamaOptions
             Model = ModelName("CM_LLAMA_MODEL"),
             Alias = ModelName("CM_MODEL"),
             TimeoutSeconds = Number("CM_LLAMA_TIMEOUT_SECONDS", 120, 3600),
+            SafetyMarginTokens = Number("CM_CONTEXT_MARGIN_TOKENS", 256, int.MaxValue),
             ApiKey = key
         };
     }

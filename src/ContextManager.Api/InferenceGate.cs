@@ -4,6 +4,7 @@ using ContextManager.Core;
 namespace ContextManager.Api;
 
 internal enum InferenceState { Available, Busy, Recovering, Unavailable }
+internal sealed record InferenceOutcome(ContextBudget Budget, ChatResult? Completion);
 
 /// <summary>One per server. Never queue a second request behind model I/O.</summary>
 internal sealed class InferenceGate(IChatBackend backend)
@@ -64,7 +65,7 @@ internal sealed class InferenceGate(IChatBackend backend)
         return InferenceState.Available;
     }
 
-    public async Task<ChatResult> RunAsync(ChatRequest request, byte[]? key, CancellationToken token)
+    public async Task<InferenceOutcome> RunAsync(ChatRequest request, byte[]? key, bool preview, CancellationToken token)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         bool verify;
@@ -87,14 +88,18 @@ internal sealed class InferenceGate(IChatBackend backend)
             if (state != InferenceState.Available) throw new BackendException(BackendFailure.Recovering);
             if (!backend.Models.Contains(request.Model, StringComparer.Ordinal))
                 throw new BackendException(BackendFailure.UnknownModel);
-            var result = await backend.CompleteAsync(request, stop.Token);
+            // Keep measurement and generation inside one admission. A preview never
+            // reserves capacity for later, so a real request always remeasures.
+            var budget = await backend.MeasureAsync(request, stop.Token);
+            stop.Token.ThrowIfCancellationRequested();
+            var result = preview || !budget.Fits ? null : await backend.CompleteAsync(request, stop.Token);
             lock (_sync)
             {
                 stop.Token.ThrowIfCancellationRequested();
                 _cancelKey = null;
                 confirmed = true;
             }
-            return result;
+            return new InferenceOutcome(budget, result);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested && !token.IsCancellationRequested)
         {

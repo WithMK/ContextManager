@@ -50,6 +50,6 @@ pwsh -NoProfile -File ./scripts/Test-Inference.ps1
 
 ## A/O 연동 범위
 
-A/O의 기존 `ContextManagerChatClient`는 채팅 API를 그대로 사용한다. 연동 시험에는 Hermes_equip `9dab966` 기반의 별도 로컬 브랜치에서 `--cm-interactive`를 추가했다. 이 옵션은 A/O 웹 접수 전에 C/M 상태를 조회하고, A/O 측 실행 및 대기 건수 합계를 한 건으로 제한한다. C/M 설치만으로 기존 A/O의 대기열 정책이 바뀌지는 않는다.
+A/O의 기존 `ContextManagerChatClient`는 채팅 API를 그대로 사용한다. [Hermes_equip PR #21](https://github.com/WithMK/Hermes_equip/pull/21)에서 `--cm-interactive`를 추가했다. 이 옵션은 A/O 웹 접수 전에 C/M 상태를 조회하고, A/O 측 실행 및 대기 건수 합계를 한 건으로 제한한다. C/M 설치만으로 기존 A/O의 대기열 정책이 바뀌지는 않는다.
 
 Edge 테스트에서는 합성 문서 한 건을 A/O에 제공했다. 다른 요청 처리 중 버튼 비활성화, 요청 거절, 작업 DB 미등록, 초안 보존, 직접 재전송 후 실제 모델의 한국어 답변과 인용을 확인했다. 실제 문서 검색, 회사 네트워크 및 다중 사용자 인증은 시험 범위 밖이다. A/O 작업 전체를 취소하는 UI도 이번 C/M의 개별 추론 취소 API와 구분된다.

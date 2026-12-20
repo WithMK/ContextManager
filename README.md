@@ -2,9 +2,9 @@
 
 **ContextManager는 모든 AI 프로그램이 로컬 LLM에 접속하는 공통 창구입니다.** 일반 채팅, 문서 분석, 개발 도구는 A/O와 EquipmentRAG가 없어도 같은 API로 C/M을 직접 호출할 수 있도록 설계합니다.
 
-**Phase 1-4 · 단일 추론, 취소 및 장애 복구**
+**Phase 1-5 · 대화 입력 토큰 계산과 답변 공간 확보**
 
-ASP.NET Core와 .NET 10 기반 서버가 로컬 llama.cpp를 호출합니다. 프로그램은 `local-chat`으로 요청하고 완성된 응답을 한 번에 받습니다. 한 답변을 생성하는 동안 추가 요청은 대기 없이 HTTP 429로 거절합니다. 취소나 시간 초과 후에는 모델의 실행 및 대기 작업 수가 모두 0인지 확인합니다.
+ASP.NET Core와 .NET 10 기반 서버가 로컬 llama.cpp를 호출합니다. 프로그램은 `local-chat`으로 요청하고 완성된 응답을 한 번에 받습니다. 매번 모델의 채팅 형식까지 포함해 입력을 계산하고, 요청한 최대 답변과 안전 여유를 합쳐 컨텍스트에 들어갈 때만 생성합니다. 한 번에 한 건을 처리하고 추가 요청에는 HTTP 429를 반환합니다.
 
 ## 빠른 시작
 
@@ -22,7 +22,9 @@ dotnet run --project src/ContextManager.Api
 
 [추론 상태](http://127.0.0.1:8091/v1/status)가 `available`이면 `http://127.0.0.1:8091/v1/chat/completions`로 요청할 수 있습니다. 이전 버전에서 업그레이드할 때 llama-server에 `--metrics`를 추가하세요. 지표를 확인할 수 없으면 C/M이 새 추론을 차단합니다.
 
-[Phase 1-4 상태·취소·복구 안내](docs/PHASE_1_4.md)에서 사용 중 처리와 실모델 검증 절차를 확인할 수 있습니다. 이전 단계의 [모델 설정](docs/PHASE_1_3.md)과 [채팅 요청 형식](docs/PHASE_1_2.md)도 참고하세요.
+같은 요청을 `POST /v1/context/preview`로 보내면 생성 없이 입력 한도와 초과량을 확인할 수 있습니다. 입력을 임의로 자르거나 과거 대화를 저장하지 않습니다.
+
+[Phase 1-5 토큰 계산 및 검증](docs/PHASE_1_5.md) · [상태·취소·복구](docs/PHASE_1_4.md) · [모델 설정](docs/PHASE_1_3.md) · [채팅 요청 형식](docs/PHASE_1_2.md)
 
 ## 목표 구조
 

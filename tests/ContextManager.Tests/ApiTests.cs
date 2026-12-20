@@ -191,6 +191,8 @@ public sealed class ApiTests
         public IReadOnlyList<string> Models => ["local-chat"];
         public Task<bool> IsReadyAsync(CancellationToken cancellationToken) => Task.FromResult(true);
         public Task<bool?> IsIdleAsync(CancellationToken cancellationToken) => Task.FromResult<bool?>(true);
+        public Task<ContextBudget> MeasureAsync(ChatRequest request, CancellationToken cancellationToken)
+            => Task.FromResult(new ContextBudget(8192, 10, request.MaxTokens, 256));
 
         public Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
         {

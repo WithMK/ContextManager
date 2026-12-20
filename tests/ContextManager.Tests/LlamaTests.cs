@@ -11,6 +11,7 @@ namespace ContextManager.Tests;
 public sealed class LlamaTests
 {
     private const string Chat = "/v1/chat/completions";
+    private const string Preview = "/v1/context/preview";
     private static readonly object Request = new
     {
         model = "local-chat",
@@ -239,6 +240,94 @@ public sealed class LlamaTests
         Assert.Equal(0, model.Count);
     }
 
+    [Fact]
+    public async Task PreviewCountsFullTemplateAndRealRequestRechecksWindow()
+    {
+        var model = new Model { PromptSize = 6736 };
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        var input = new
+        {
+            model = "local-chat", session_id = "private-session",
+            messages = new[]
+            {
+                new { role = "system", content = "출처를 명시하세요." },
+                new { role = "user", content = "앞선 질문" },
+                new { role = "assistant", content = "답변" },
+                new { role = "user", content = "현재 질문과 근거 [D1]" }
+            }
+        };
+        using var preview = await client.PostAsJsonAsync(Preview, input);
+        preview.EnsureSuccessStatusCode();
+        var body = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        var budget = body.GetProperty("budget");
+        Assert.True(budget.GetProperty("fits").GetBoolean());
+        Assert.Equal(8192, budget.GetProperty("context_window").GetInt32());
+        Assert.Equal(6736, budget.GetProperty("input_limit").GetInt32());
+        Assert.Equal(6736, budget.GetProperty("prompt_tokens").GetInt32());
+        Assert.Equal(1200, budget.GetProperty("reserved_completion_tokens").GetInt32());
+        Assert.Equal(256, budget.GetProperty("safety_margin_tokens").GetInt32());
+        Assert.Equal(0, budget.GetProperty("remaining_tokens").GetInt32());
+        Assert.DoesNotContain("private-session", body.ToString());
+        Assert.DoesNotContain("D1", body.ToString());
+        Assert.Equal(0, model.Count);
+        Assert.Equal(4, model.TemplateInput.GetProperty("messages").GetArrayLength());
+        Assert.Equal("현재 질문과 근거 [D1]", model.TemplateInput.GetProperty("messages")[3].GetProperty("content").GetString());
+
+        model.Window--;
+        using var denied = await client.PostAsJsonAsync(Chat, input);
+        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        var error = (await denied.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error");
+        Assert.Equal("context_length_exceeded", error.GetProperty("code").GetString());
+        Assert.Equal(1, error.GetProperty("budget").GetProperty("excess_tokens").GetInt32());
+        Assert.Equal(0, model.Count);
+        model.Window++;
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(Chat, input)).StatusCode);
+        Assert.Equal(1, model.Count);
+        Assert.Equal(3, model.Measurements);
+        Assert.Equal(model.TemplateInput.GetProperty("messages").ToString(), model.Last.GetProperty("messages").ToString());
+        Assert.Equal(1200, model.Last.GetProperty("max_tokens").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("/props", 1, 8192, 100)]
+    [InlineData("/apply-template", 1, 8192, 100)]
+    [InlineData("/tokenize", 1, 8192, 100)]
+    [InlineData(null, 1, 8192, 0)]
+    [InlineData(null, 2, 8192, 100)]
+    [InlineData(null, 1, 0, 100)]
+    public async Task NeverGuessAnUnknownTokenCount(string? broken, int slots, int window, int size)
+    {
+        var model = new Model { BrokenPath = broken, Slots = slots, Window = window, PromptSize = size };
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        using var response = await client.PostAsJsonAsync(Chat, Request);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var result = await response.Content.ReadAsStringAsync();
+        Assert.Contains("context_unavailable", result);
+        Assert.DoesNotContain("private defect", result);
+        Assert.Equal(0, model.Count);
+    }
+
+    [Fact]
+    public async Task HugeOutputReservationCannotOverflowOrTriggerGeneration()
+    {
+        var model = new Model();
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        var input = new { model = "local-chat", max_tokens = int.MaxValue,
+            messages = new[] { new { role = "user", content = "question" } } };
+        using var preview = await client.PostAsJsonAsync(Preview, input);
+        var budget = (await preview.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("budget");
+        Assert.False(budget.GetProperty("fits").GetBoolean());
+        Assert.Equal(0, budget.GetProperty("input_limit").GetInt32());
+        Assert.Equal((long)int.MaxValue + 123 + 256 - 8192, budget.GetProperty("excess_tokens").GetInt64());
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Chat, input)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = null;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(Preview, input)).StatusCode);
+        Assert.Equal(0, model.Count);
+    }
+
     private static async Task<string?> State(HttpClient client)
     {
         var status = await client.GetFromJsonAsync<JsonElement>("/v1/status");
@@ -274,6 +363,12 @@ public sealed class LlamaTests
         public int Status { get; init; } = 200;
         public string Body { get; init; } = Valid;
         public bool Stream { get; init; }
+        public int Window { get; set; } = 8192;
+        public int Slots { get; set; } = 1;
+        public int PromptSize { get; set; } = 123;
+        public string? BrokenPath { get; init; }
+        public int Measurements { get; private set; }
+        public JsonElement TemplateInput { get; private set; }
         public int Count { get; private set; }
         public JsonElement Last { get; private set; }
         public Task Hold { get; init; } = Task.CompletedTask;
@@ -283,6 +378,31 @@ public sealed class LlamaTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Assert.Equal("upstream-key", request.Headers.Authorization?.Parameter);
+            if (BrokenPath != null && request.RequestUri?.AbsolutePath == BrokenPath)
+                return new HttpResponseMessage { Content = new StringContent("private defect") };
+            if (request.RequestUri?.AbsolutePath == "/props")
+                return new HttpResponseMessage { Content = JsonContent.Create(new
+                {
+                    default_generation_settings = new { n_ctx = Window },
+                    total_slots = Slots
+                }) };
+            if (request.RequestUri?.AbsolutePath == "/apply-template")
+            {
+                TemplateInput = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                Assert.Equal("qwen3-4b", TemplateInput.GetProperty("model").GetString());
+                Assert.True(TemplateInput.GetProperty("add_generation_prompt").GetBoolean());
+                Assert.False(TemplateInput.TryGetProperty("session_id", out _));
+                return new HttpResponseMessage { Content = JsonContent.Create(new { prompt = "<user>질문<assistant>" }) };
+            }
+            if (request.RequestUri?.AbsolutePath == "/tokenize")
+            {
+                Measurements++;
+                var input = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                Assert.True(input.GetProperty("add_special").GetBoolean());
+                Assert.True(input.GetProperty("parse_special").GetBoolean());
+                Assert.Equal("<user>질문<assistant>", input.GetProperty("content").GetString());
+                return new HttpResponseMessage { Content = JsonContent.Create(new { tokens = new int[PromptSize] }) };
+            }
             if (request.RequestUri?.AbsolutePath == "/metrics")
                 return new HttpResponseMessage { Content = new StringContent(Metrics) };
             if (request.RequestUri?.AbsolutePath == "/health")

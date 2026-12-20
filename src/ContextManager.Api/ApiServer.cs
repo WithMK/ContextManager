@@ -81,7 +81,10 @@ public static class ApiServer
                 ? Results.Json(new { status = "cancelling" }, statusCode: 202)
                 : Error(404, "generation_not_found", "취소할 수 있는 요청이 없습니다.");
         });
-        app.MapPost("/v1/chat/completions", ChatAsync);
+        app.MapPost("/v1/chat/completions", (HttpContext context, InferenceGate gate) =>
+            ChatAsync(context, gate, preview: false));
+        app.MapPost("/v1/context/preview", (HttpContext context, InferenceGate gate) =>
+            ChatAsync(context, gate, preview: true));
         return app;
     }
 
@@ -108,7 +111,7 @@ public static class ApiServer
     private static IResult InvalidCancelKey() =>
         Error(400, "invalid_cancel_token", "요청마다 새로 만든 32자리 16진수 취소 키가 필요합니다.");
 
-    private static async Task<IResult> ChatAsync(HttpContext context, InferenceGate gate)
+    private static async Task<IResult> ChatAsync(HttpContext context, InferenceGate gate, bool preview)
     {
         var request = context.Request;
         var token = context.RequestAborted;
@@ -139,7 +142,21 @@ public static class ApiServer
         ChatResult result;
         try
         {
-            result = await gate.RunAsync(chat, key, token);
+            var outcome = await gate.RunAsync(chat, key, preview, token);
+            if (preview)
+                return Results.Json(new { chat.Model, outcome.Budget }, Json);
+            if (!outcome.Budget.Fits)
+                return Results.Json(new
+                {
+                    error = new
+                    {
+                        message = $"답변 공간을 확보하려면 입력 또는 최대 출력에서 합계 {outcome.Budget.ExcessTokens}토큰 이상 줄여 주세요.",
+                        type = "invalid_request_error",
+                        code = "context_length_exceeded",
+                        outcome.Budget
+                    }
+                }, Json, statusCode: 400);
+            result = outcome.Completion ?? throw new BackendException(BackendFailure.InvalidResponse);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -155,6 +172,7 @@ public static class ApiServer
             {
                 BackendFailure.InvalidResponse => Error(502, "invalid_model_response", "모델 응답이 올바르지 않습니다."),
                 BackendFailure.ContextExceeded => Error(400, "context_length_exceeded", "모델의 컨텍스트 한도를 초과했습니다."),
+                BackendFailure.ContextUnavailable => Error(503, "context_unavailable", "입력 토큰 수 또는 모델 한도를 확인하지 못했습니다."),
                 BackendFailure.Rejected => Error(400, "model_rejected_request", "모델에서 요청 형식을 거절했습니다."),
                 BackendFailure.Busy => Error(429, "model_busy", "현재 AI가 답변을 생성하고 있습니다. 완료 후 다시 전송해 주세요."),
                 BackendFailure.UnknownModel => Error(404, "model_not_found", "등록되지 않은 모델입니다.", "model"),
