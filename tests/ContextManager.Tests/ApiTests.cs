@@ -190,6 +190,7 @@ public sealed class ApiTests
         public ChatRequest? Received { get; private set; }
         public IReadOnlyList<string> Models => ["local-chat"];
         public Task<bool> IsReadyAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool?> IsIdleAsync(CancellationToken cancellationToken) => Task.FromResult<bool?>(true);
 
         public Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
         {

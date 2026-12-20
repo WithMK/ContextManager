@@ -1,5 +1,7 @@
 # Phase 1-3 · llama.cpp 연결과 실모델 검증
 
+> 이 문서는 1-3의 동작을 기록한다. [Phase 1-4](PHASE_1_4.md)부터 아래 실행 인수에 `--metrics`를 추가해야 한다.
+
 ## 1. 프로그램과 모델의 접점
 
 회사와 개인 PC 모두 동일한 C/M API를 사용한다. C/M은 같은 컴퓨터에서 별도로 실행하는 llama.cpp의 `llama-server` 한 대에 연결한다. A/O, EquipmentRAG, Ollama가 없어도 실행할 수 있다. 모델과 실행 파일, 개인 설정, 키는 각 컴퓨터에서 관리한다.

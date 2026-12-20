@@ -14,7 +14,6 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
         AllowDuplicateProperties = false,
         MaxDepth = 32
     };
-    private int _generating;
 
     public IReadOnlyList<string> Models { get; } = [options.Alias];
 
@@ -41,11 +40,45 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
         }
     }
 
+    // Only read aggregate counts. Slot details may contain another session's text.
+    public async Task<bool?> IsIdleAsync(CancellationToken cancellationToken)
+    {
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probe.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            var metrics = await client.GetStringAsync("metrics", probe.Token);
+            int? processing = null, deferred = null;
+            foreach (var row in metrics.Split('\n'))
+            {
+                var fields = row.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length == 0 || fields[0] is not
+                    ("llamacpp:requests_processing" or "llamacpp:requests_deferred"))
+                    continue;
+                if (fields.Length != 2 || !int.TryParse(fields[1], out var count) || count < 0)
+                    return null;
+                if (fields[0] == "llamacpp:requests_processing" && processing is null)
+                    processing = count;
+                else if (fields[0] == "llamacpp:requests_deferred" && deferred is null)
+                    deferred = count;
+                else
+                    return null;
+            }
+            return processing is null || deferred is null ? null : processing == 0 && deferred == 0;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            return null;
+        }
+    }
+
     public async Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (Interlocked.CompareExchange(ref _generating, 1, 0) != 0)
-            throw new BackendException(BackendFailure.Busy);
 
         try
         {
@@ -56,14 +89,17 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
                 request.Messages,
                 request.Temperature,
                 request.MaxTokens,
-                stream = false
+                // Each streamed write lets llama.cpp notice a closed connection.
+                // HttpClient buffers the bounded response before we publish any text.
+                stream = true,
+                stream_options = new { include_usage = true }
             };
-            // Once dispatched, keep the slot until the upstream reply or its own deadline,
-            // even when the caller disconnects. No automatic replay of generation requests.
             using var response = await client.PostAsJsonAsync(
-                "v1/chat/completions", payload, Json, CancellationToken.None);
+                "v1/chat/completions", payload, Json, cancellationToken);
             if (!response.IsSuccessStatusCode)
                 throw new BackendException(await ClassifyAsync(response));
+            if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+                return ReadEvents(await response.Content.ReadAsStringAsync(cancellationToken));
 
             var completion = await response.Content.ReadFromJsonAsync<Completion>(Json);
             if (completion?.Choices is not [{ Message: { Role: "assistant", Content: { } text } message,
@@ -84,11 +120,50 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
         {
             throw new BackendException(BackendFailure.InvalidResponse);
         }
-        finally
-        {
-            Volatile.Write(ref _generating, 0);
-        }
     }
+
+    private static ChatResult ReadEvents(string body)
+    {
+        using var lines = new StringReader(body);
+        var text = new System.Text.StringBuilder();
+        string? finish = null;
+        TokenUsage? usage = null;
+        while (lines.ReadLine() is { } line)
+        {
+            if (line.Length == 0 || line.StartsWith(':')) continue;
+            if (!line.StartsWith("data:", StringComparison.Ordinal))
+                throw new BackendException(BackendFailure.InvalidResponse);
+            var data = line.AsSpan(5).Trim();
+            if (data.SequenceEqual("[DONE]"))
+            {
+                if (finish is not ("stop" or "length") || string.IsNullOrWhiteSpace(text.ToString()))
+                    throw new BackendException(BackendFailure.InvalidResponse);
+                return new ChatResult(text.ToString(), finish, usage);
+            }
+            var chunk = JsonSerializer.Deserialize<Chunk>(data, Json);
+            if (chunk?.Error is { } error)
+                throw new BackendException(IsOverflow(error) ? BackendFailure.ContextExceeded : BackendFailure.Unavailable);
+            if (chunk?.Choices is null || chunk.Choices.Length > 1)
+                throw new BackendException(BackendFailure.InvalidResponse);
+            if (chunk.Usage is { } counts)
+            {
+                if (counts is not { PromptTokens: >= 0, CompletionTokens: >= 0 })
+                    throw new BackendException(BackendFailure.InvalidResponse);
+                usage = new TokenUsage(counts.PromptTokens.Value, counts.CompletionTokens.Value);
+            }
+            if (chunk.Choices.Length == 0) continue;
+            if (finish != null || chunk.Choices[0] is not { Delta: { } delta } choice ||
+                delta.Role is not (null or "assistant") || delta.ToolCalls is { Length: > 0 })
+                throw new BackendException(BackendFailure.InvalidResponse);
+            text.Append(delta.Content);
+            finish = choice.FinishReason;
+        }
+        throw new BackendException(BackendFailure.InvalidResponse);
+    }
+
+    private static bool IsOverflow(ErrorDetail? error) =>
+        error?.Type is "exceed_context_size_error" or "context_length_exceeded"
+        || error?.Code.ToString() == "context_length_exceeded";
 
     private static async Task<BackendFailure> ClassifyAsync(HttpResponseMessage response)
     {
@@ -102,8 +177,7 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
         try
         {
             var error = (await response.Content.ReadFromJsonAsync<ErrorBody>(Json))?.Error;
-            if (error?.Type is "exceed_context_size_error" or "context_length_exceeded"
-                || error?.Code.ToString() == "context_length_exceeded")
+            if (IsOverflow(error))
                 return BackendFailure.ContextExceeded;
         }
         catch (JsonException)
@@ -114,6 +188,8 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
     }
 
     private sealed record Health(string? Status);
+    private sealed record Chunk(StreamChoice?[]? Choices, Counts? Usage, ErrorDetail? Error);
+    private sealed record StreamChoice(Message? Delta, string? FinishReason);
     private sealed record ModelList(ModelEntry?[]? Data);
     private sealed record ModelEntry(string? Id);
     private sealed record Completion(Choice?[]? Choices, Counts? Usage);

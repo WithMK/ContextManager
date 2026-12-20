@@ -45,8 +45,41 @@ public sealed class LlamaTests
         Assert.Equal("열람 신청 코드는?", model.Last.GetProperty("messages")[0].GetProperty("content").GetString());
         Assert.Equal(128, model.Last.GetProperty("max_tokens").GetInt32());
         Assert.Equal(0.2, model.Last.GetProperty("temperature").GetDouble());
-        Assert.False(model.Last.GetProperty("stream").GetBoolean());
+        Assert.True(model.Last.GetProperty("stream").GetBoolean());
+        Assert.True(model.Last.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
         Assert.False(model.Last.TryGetProperty("session_id", out _));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InternalStreamMustFinishBeforeReturningText(bool finished)
+    {
+        var body = """
+            data: {"choices":[{"delta":{"role":"assistant","content":"별빛","reasoning_content":"private"}}]}
+
+            data: {"choices":[{"delta":{"content":"나루"},"finish_reason":"stop"}]}
+
+            data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}
+
+            """;
+        var model = new Model { Stream = true, Body = body + (finished ? "\ndata: [DONE]\n" : "") };
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        using var result = await client.PostAsJsonAsync(Chat, Request);
+        var response = await result.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.DoesNotContain("private", response.ToString());
+        if (finished)
+        {
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.Equal("별빛나루", response.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+            Assert.Equal(13, response.GetProperty("usage").GetProperty("total_tokens").GetInt32());
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.BadGateway, result.StatusCode);
+            Assert.DoesNotContain("별빛", response.ToString());
+        }
     }
 
     [Fact]
@@ -113,6 +146,108 @@ public sealed class LlamaTests
         Assert.Equal(2, model.Count);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("llamacpp:requests_processing 0")]
+    [InlineData("llamacpp:requests_processing 1\nllamacpp:requests_deferred 0")]
+    [InlineData("llamacpp:requests_processing 0\nllamacpp:requests_deferred 1")]
+    [InlineData("llamacpp:requests_processing 0\nllamacpp:requests_deferred NaN")]
+    [InlineData("llamacpp:requests_processing 0\nllamacpp:requests_deferred 0\nllamacpp:requests_deferred 0")]
+    public async Task StartupRequiresProofThatNoOldJobRemains(string metrics)
+    {
+        var model = new Model();
+        var idle = model.Metrics;
+        model.Metrics = metrics;
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        Assert.Equal("recovering", await State(client));
+        using var denied = await client.PostAsJsonAsync(Chat, Request);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, denied.StatusCode);
+        Assert.Contains("model_recovering", await denied.Content.ReadAsStringAsync());
+        Assert.Equal(0, model.Count);
+        model.Metrics = idle;
+        Assert.Equal("available", await State(client));
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(Chat, Request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task CancellationUsesPrivateKeyAndDoesNotAssumeUpstreamStopped()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new Model { Hold = release.Task };
+        var idle = model.Metrics;
+        await using var server = await Start(model);
+        using var owner = Connect(server);
+        using var other = Connect(server);
+        var key = Guid.NewGuid().ToString("N");
+        owner.DefaultRequestHeaders.Add("X-CM-Cancel-Token", key);
+        other.DefaultRequestHeaders.Add("X-CM-Cancel-Token", Guid.NewGuid().ToString("N"));
+        var first = owner.PostAsJsonAsync(Chat, Request);
+        try
+        {
+            await model.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("busy", await State(other));
+            Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsync("/v1/cancel", null)).StatusCode);
+            Assert.False(first.IsCompleted);
+            model.Metrics = "llamacpp:requests_processing 1\nllamacpp:requests_deferred 0";
+            Assert.Equal(HttpStatusCode.Accepted, (await owner.PostAsync("/v1/cancel", null)).StatusCode);
+            using var stopped = await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(HttpStatusCode.Conflict, stopped.StatusCode);
+            Assert.Contains("generation_cancelled", await stopped.Content.ReadAsStringAsync());
+            Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsync("/v1/cancel", null)).StatusCode);
+            Assert.Equal("recovering", await State(other));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await other.PostAsJsonAsync(Chat, Request)).StatusCode);
+            Assert.Equal(1, model.Count);
+        }
+        finally { release.TrySetResult(); }
+        model.Metrics = idle;
+        Assert.Equal("available", await State(other));
+        Assert.Equal(HttpStatusCode.OK, (await other.PostAsJsonAsync(Chat, Request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task TimeoutBlocksUntilBackendIsIdleAndHealthy()
+    {
+        var model = new Model { Status = 504 };
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        Assert.Equal(HttpStatusCode.GatewayTimeout, (await client.PostAsJsonAsync(Chat, Request)).StatusCode);
+        model.Healthy = false;
+        Assert.Equal("unavailable", await State(client));
+        model.Healthy = true;
+        var idle = model.Metrics;
+        model.Metrics = "";
+        Assert.Equal("recovering", await State(client));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsJsonAsync(Chat, Request)).StatusCode);
+        Assert.Equal(1, model.Count);
+        model.Metrics = idle;
+        Assert.Equal("available", await State(client));
+    }
+
+    [Fact]
+    public async Task StatusAndCancellationRequireAuthAndValidHeaders()
+    {
+        var model = new Model();
+        await using var server = await Start(model);
+        using var client = Connect(server);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/v1/cancel", null)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-CM-Cancel-Token", "session");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Chat, Request)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = null;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/v1/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/v1/cancel", null)).StatusCode);
+        Assert.Equal(0, model.Count);
+    }
+
+    private static async Task<string?> State(HttpClient client)
+    {
+        var status = await client.GetFromJsonAsync<JsonElement>("/v1/status");
+        Assert.Equal(2, status.EnumerateObject().Count());
+        var state = status.GetProperty("status").GetString();
+        Assert.Equal(state == "available", status.GetProperty("available").GetBoolean());
+        return state;
+    }
+
     private static async Task<WebApplication> Start(Model model)
     {
         var upstream = new HttpClient(model) { BaseAddress = new Uri("http://127.0.0.1:18081/") };
@@ -138,14 +273,18 @@ public sealed class LlamaTests
         public string ModelId { get; set; } = "qwen3-4b";
         public int Status { get; init; } = 200;
         public string Body { get; init; } = Valid;
+        public bool Stream { get; init; }
         public int Count { get; private set; }
         public JsonElement Last { get; private set; }
         public Task Hold { get; init; } = Task.CompletedTask;
+        public string Metrics { get; set; } = "llamacpp:requests_processing 0\nllamacpp:requests_deferred 0\n";
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Assert.Equal("upstream-key", request.Headers.Authorization?.Parameter);
+            if (request.RequestUri?.AbsolutePath == "/metrics")
+                return new HttpResponseMessage { Content = new StringContent(Metrics) };
             if (request.RequestUri?.AbsolutePath == "/health")
                 return new HttpResponseMessage { Content = JsonContent.Create(new { status = Healthy ? "ok" : "loading" }) };
             if (request.RequestUri?.AbsolutePath == "/v1/models")
@@ -156,7 +295,10 @@ public sealed class LlamaTests
             Count++;
             Entered.TrySetResult();
             await Hold.WaitAsync(token);
-            return new HttpResponseMessage((HttpStatusCode)Status) { Content = new StringContent(Body) };
+            return new HttpResponseMessage((HttpStatusCode)Status)
+            {
+                Content = new StringContent(Body, System.Text.Encoding.UTF8, Stream ? "text/event-stream" : "application/json")
+            };
         }
     }
 }

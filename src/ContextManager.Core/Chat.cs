@@ -50,6 +50,7 @@ public interface IChatBackend
 {
     IReadOnlyList<string> Models { get; }
     Task<bool> IsReadyAsync(CancellationToken cancellationToken);
+    Task<bool?> IsIdleAsync(CancellationToken cancellationToken);
     Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken);
 }
 
@@ -57,12 +58,13 @@ public sealed class UnconfiguredBackend : IChatBackend
 {
     public IReadOnlyList<string> Models => Array.Empty<string>();
     public Task<bool> IsReadyAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+    public Task<bool?> IsIdleAsync(CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
 
     public Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
         => throw new InvalidOperationException("No model backend configured.");
 }
 
-public enum BackendFailure { InvalidResponse, Rejected, ContextExceeded, Busy, Unavailable }
+public enum BackendFailure { InvalidResponse, Rejected, ContextExceeded, Busy, Unavailable, Recovering, Cancelled, UnknownModel }
 
 public sealed class BackendException(BackendFailure failure) : Exception(failure.ToString())
 {
