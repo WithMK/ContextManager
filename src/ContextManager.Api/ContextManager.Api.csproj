@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
     <ProjectReference Include="../ContextManager.Core/ContextManager.Core.csproj" />
+    <ProjectReference Include="../ContextManager.Infrastructure/ContextManager.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

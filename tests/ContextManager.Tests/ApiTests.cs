@@ -189,7 +189,7 @@ public sealed class ApiTests
         public string Finish { get; init; } = "stop";
         public ChatRequest? Received { get; private set; }
         public IReadOnlyList<string> Models => ["local-chat"];
-        public bool IsReady => true;
+        public Task<bool> IsReadyAsync(CancellationToken cancellationToken) => Task.FromResult(true);
 
         public Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
         {

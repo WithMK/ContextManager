@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/ContextManager.Api/ContextManager.Api.csproj" />
     <Project Path="src/ContextManager.Core/ContextManager.Core.csproj" />
+    <Project Path="src/ContextManager.Infrastructure/ContextManager.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ContextManager.Tests/ContextManager.Tests.csproj" />

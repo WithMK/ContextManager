@@ -52,14 +52,18 @@ public static class ApiServer
             await next(context);
         });
         app.MapGet("/health", () => Results.Json(new { service = "ContextManager", status = "ok" }));
-        app.MapGet("/ready", () => backend.IsReady
+        app.MapGet("/ready", async (CancellationToken token) => await backend.IsReadyAsync(token)
             ? Results.Json(new { status = "ready" })
             : Unavailable());
-        app.MapGet("/v1/models", () => Results.Json(new
+        app.MapGet("/v1/models", async (CancellationToken token) =>
         {
-            @object = "list",
-            data = backend.Models.Select(id => new { id, @object = "model", owned_by = "local" })
-        }));
+            var models = await backend.IsReadyAsync(token) ? backend.Models : Array.Empty<string>();
+            return Results.Json(new
+            {
+                @object = "list",
+                data = models.Select(id => new { id, @object = "model", owned_by = "local" })
+            });
+        });
         app.MapPost("/v1/chat/completions", ChatAsync);
         return app;
     }
@@ -100,7 +104,7 @@ public static class ApiServer
             return Error(400, "invalid_request", "요청 본문이 필요합니다.");
         if (chat.Validate() is { } issue)
             return Error(400, issue.Code, issue.Message, issue.Param);
-        if (!backend.IsReady)
+        if (!await backend.IsReadyAsync(token))
             return Unavailable();
         if (!backend.Models.Contains(chat.Model, StringComparer.Ordinal))
             return Error(404, "model_not_found", "등록되지 않은 모델입니다.", "model");
@@ -117,6 +121,17 @@ public static class ApiServer
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
         {
             return Error(504, "model_timeout", "모델 응답 시간이 초과되었습니다.");
+        }
+        catch (BackendException ex)
+        {
+            return ex.Failure switch
+            {
+                BackendFailure.InvalidResponse => Error(502, "invalid_model_response", "모델 응답이 올바르지 않습니다."),
+                BackendFailure.ContextExceeded => Error(400, "context_length_exceeded", "모델의 컨텍스트 한도를 초과했습니다."),
+                BackendFailure.Rejected => Error(400, "model_rejected_request", "모델에서 요청 형식을 거절했습니다."),
+                BackendFailure.Busy => Error(429, "model_busy", "현재 AI가 답변을 생성하고 있습니다. 완료 후 다시 전송해 주세요."),
+                _ => Unavailable()
+            };
         }
         catch (Exception ex)
         {

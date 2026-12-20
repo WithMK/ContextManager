@@ -2,11 +2,17 @@
 
 **ContextManager는 모든 AI 프로그램이 로컬 LLM에 접속하는 공통 창구입니다.** 일반 채팅, 문서 분석, 개발 도구는 A/O와 EquipmentRAG가 없어도 같은 API로 C/M을 직접 호출할 수 있도록 설계합니다.
 
-**Phase 1-2 · C#과 .NET 10 기반 API 서버**
+**Phase 1-3 · llama.cpp 기본 연결**
 
-ASP.NET Core와 Kestrel로 로컬 서버를 실행합니다. 현재 상태 확인, 모델 목록 조회, 비스트리밍 채팅 요청 검증까지 지원합니다. 모델 연결은 Phase 1-3에서 진행합니다.
+ASP.NET Core와 .NET 10 기반 서버가 로컬 llama.cpp에 비스트리밍 채팅 요청을 전달합니다. 호출 프로그램은 `local-chat`을 사용하고, PC마다 실제 GGUF 모델을 선택합니다. 한 답변을 생성하는 동안 추가 요청은 대기 없이 HTTP 429로 거절합니다.
 
 ## 빠른 시작
+
+먼저 별도 터미널에서 llama.cpp의 `llama-server`를 실행합니다. 경로는 보유한 GGUF 파일에 맞게 수정합니다.
+
+```powershell
+llama-server -m "D:\Models\Qwen3-4B-Q4_K_M.gguf" -a local-chat --host 127.0.0.1 --port 18081 -np 1 -c 8192 --reasoning off --no-ui --offline
+```
 
 .NET 10 SDK로 저장소 루트에서 다음 명령을 실행합니다.
 
@@ -14,9 +20,9 @@ ASP.NET Core와 Kestrel로 로컬 서버를 실행합니다. 현재 상태 확�
 dotnet run --project src/ContextManager.Api
 ```
 
-[서버 상태](http://127.0.0.1:8091/health)가 `ok`이면 실행 중입니다. 아직 모델이 연결되지 않아 `/ready`와 유효한 채팅 요청에는 HTTP 503을 반환합니다.
+[서버 상태](http://127.0.0.1:8091/health)가 `ok`이고 [모델 상태](http://127.0.0.1:8091/ready)가 `ready`이면 `http://127.0.0.1:8091/v1/chat/completions`로 요청할 수 있습니다.
 
-[Phase 1-2 실행 및 API 안내](docs/PHASE_1_2.md)에서 설정, 호출 예시, 테스트와 Windows 배포 방법을 확인할 수 있습니다.
+[Phase 1-3 실행 및 검증 안내](docs/PHASE_1_3.md)에서 모델 설정, 인증, 한국어 테스트와 오류 처리를 확인할 수 있습니다. [Phase 1-2 문서](docs/PHASE_1_2.md)는 모델 연결 전 API 서버에 대한 기록입니다.
 
 ## 목표 구조
 

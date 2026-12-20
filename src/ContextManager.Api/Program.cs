@@ -1,5 +1,8 @@
 using ContextManager.Api;
-using ContextManager.Core;
+using ContextManager.Infrastructure;
 
-var app = ApiServer.Build(ServerOptions.FromEnvironment(), new UnconfiguredBackend());
+var options = ServerOptions.FromEnvironment();
+var backend = LlamaOptions.FromEnvironment(options.Port);
+using var client = backend.CreateClient();
+var app = ApiServer.Build(options, new LlamaBackend(client, backend));
 await app.RunAsync();

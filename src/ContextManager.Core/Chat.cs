@@ -49,15 +49,22 @@ public sealed record ChatResult(string Content, string FinishReason, TokenUsage?
 public interface IChatBackend
 {
     IReadOnlyList<string> Models { get; }
-    bool IsReady { get; }
+    Task<bool> IsReadyAsync(CancellationToken cancellationToken);
     Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken);
 }
 
 public sealed class UnconfiguredBackend : IChatBackend
 {
     public IReadOnlyList<string> Models => Array.Empty<string>();
-    public bool IsReady => false;
+    public Task<bool> IsReadyAsync(CancellationToken cancellationToken) => Task.FromResult(false);
 
     public Task<ChatResult> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
         => throw new InvalidOperationException("No model backend configured.");
+}
+
+public enum BackendFailure { InvalidResponse, Rejected, ContextExceeded, Busy, Unavailable }
+
+public sealed class BackendException(BackendFailure failure) : Exception(failure.ToString())
+{
+    public BackendFailure Failure { get; } = failure;
 }
