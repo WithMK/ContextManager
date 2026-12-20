@@ -2,9 +2,21 @@
 
 **ContextManager는 모든 AI 프로그램이 로컬 LLM에 접속하는 공통 창구입니다.** 일반 채팅, 문서 분석, 개발 도구는 A/O와 EquipmentRAG가 없어도 같은 API로 C/M을 직접 호출할 수 있도록 설계합니다.
 
-**Phase 1-1 · C#과 .NET 10 기반 서버 구조 확정**
+**Phase 1-2 · C#과 .NET 10 기반 API 서버**
 
-회사에서는 ASP.NET Core와 Kestrel로 독립 서버를 운영합니다. 한 번에 한 건의 추론만 허용하고 추가 요청은 즉시 거절하는 설계입니다. 서버 구현은 Phase 1-2부터 진행합니다.
+ASP.NET Core와 Kestrel로 로컬 서버를 실행합니다. 현재 상태 확인, 모델 목록 조회, 비스트리밍 채팅 요청 검증까지 지원합니다. 모델 연결은 Phase 1-3에서 진행합니다.
+
+## 빠른 시작
+
+.NET 10 SDK로 저장소 루트에서 다음 명령을 실행합니다.
+
+```powershell
+dotnet run --project src/ContextManager.Api
+```
+
+[서버 상태](http://127.0.0.1:8091/health)가 `ok`이면 실행 중입니다. 아직 모델이 연결되지 않아 `/ready`와 유효한 채팅 요청에는 HTTP 503을 반환합니다.
+
+[Phase 1-2 실행 및 API 안내](docs/PHASE_1_2.md)에서 설정, 호출 예시, 테스트와 Windows 배포 방법을 확인할 수 있습니다.
 
 ## 목표 구조
 
