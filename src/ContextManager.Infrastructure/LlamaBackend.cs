@@ -6,7 +6,7 @@ using ContextManager.Core;
 namespace ContextManager.Infrastructure;
 
 /// <summary>Single loaded llama-server model, exposed under a stable application alias.</summary>
-public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : IChatBackend
+public sealed class LlamaBackend(HttpClient client, LlamaOptions options, Func<bool>? managedRunning = null) : IChatBackend
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -19,6 +19,7 @@ public sealed class LlamaBackend(HttpClient client, LlamaOptions options) : ICha
 
     public async Task<bool> IsReadyAsync(CancellationToken cancellationToken)
     {
+        if (managedRunning is not null && !managedRunning()) return false;
         using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         probe.CancelAfter(TimeSpan.FromSeconds(3));
         try

@@ -7,7 +7,7 @@ internal enum InferenceState { Available, Busy, Recovering, Unavailable }
 internal sealed record InferenceOutcome(ContextBudget Budget, ChatResult? Completion);
 
 /// <summary>One per server. Never queue a second request behind model I/O.</summary>
-internal sealed class InferenceGate(IChatBackend backend)
+internal sealed class InferenceGate(IChatBackend backend, CancellationToken shutdown)
 {
     private readonly object _sync = new();
     private CancellationTokenSource? _current;
@@ -67,7 +67,7 @@ internal sealed class InferenceGate(IChatBackend backend)
 
     public async Task<InferenceOutcome> RunAsync(ChatRequest request, byte[]? key, bool preview, CancellationToken token)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, shutdown);
         bool verify;
         lock (_sync)
         {

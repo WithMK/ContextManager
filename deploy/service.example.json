@@ -1,0 +1,17 @@
+{
+  "Port": 8091,
+  "LlamaPort": 18081,
+  "Alias": "local-chat",
+  "Model": "local-chat",
+  "ClientKey": "",
+  "TimeoutSeconds": 120,
+  "SafetyMarginTokens": 256,
+  "ManagedLlama": {
+    "Executable": "D:\\AI\\llama\\llama-server.exe",
+    "ModelFile": "D:\\AI\\models\\model.gguf",
+    "RuntimeDirectory": "D:\\AI\\llama\\cuda",
+    "ContextSize": 8192,
+    "GpuLayers": 99,
+    "DisableReasoning": true
+  }
+}

@@ -20,7 +20,11 @@ public static class ApiServer
         MaxDepth = 16
     };
 
-    public static WebApplication Build(ServerOptions options, IChatBackend backend)
+    public static WebApplication Build(ServerOptions options, IChatBackend backend) =>
+        Build(options, _ => backend, false);
+
+    public static WebApplication Build(ServerOptions options, Func<IServiceProvider, IChatBackend> createBackend,
+        bool service, Action<IServiceCollection>? configure = null)
     {
         // Only the explicit IPv4 loopback listener is part of this release.
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions
@@ -34,13 +38,28 @@ public static class ApiServer
             server.Limits.MaxRequestBodySize = MaxBodyBytes;
             server.Listen(IPAddress.Loopback, options.Port);
         });
-        builder.Host.UseConsoleLifetime();
-        builder.Logging.AddSimpleConsole(log => log.SingleLine = true);
+        if (service)
+        {
+            builder.Services.AddWindowsService(settings => settings.ServiceName = "ContextManager");
+            if (OperatingSystem.IsWindows())
+                builder.Services.Configure<Microsoft.Extensions.Logging.EventLog.EventLogSettings>(log =>
+                {
+                    if (OperatingSystem.IsWindows()) log.SourceName = "ContextManager";
+                });
+        }
+        else
+        {
+            builder.Host.UseConsoleLifetime();
+            builder.Logging.AddSimpleConsole(log => log.SingleLine = true);
+        }
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
         builder.Services.AddRouting();
-        builder.Services.AddSingleton(backend);
-        builder.Services.AddSingleton(new InferenceGate(backend));
+        configure?.Invoke(builder.Services);
+        builder.Services.AddSingleton(createBackend);
+        builder.Services.AddSingleton(sp => new InferenceGate(sp.GetRequiredService<IChatBackend>(),
+            sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping));
         var app = builder.Build();
+        var backend = app.Services.GetRequiredService<IChatBackend>();
         app.Use(async (context, next) =>
         {
             context.Response.Headers.CacheControl = "no-store";
