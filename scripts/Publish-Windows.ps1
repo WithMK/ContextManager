@@ -23,11 +23,15 @@ try {
     & $Dotnet publish src/ContextManager.Api -r win-x64 -c Release --self-contained true --disable-build-servers -p:DebugType=None -p:DebugSymbols=false -o $stage @restore
     if ($LASTEXITCODE) { throw 'Publish failed.' }
     $null = New-Item -ItemType Directory -Path "$stage\docs","$stage\scripts"
-    foreach ($file in 'Manage-Service.ps1','Test-Llama.ps1','Test-Inference.ps1','Test-Context.ps1','Test-Deployment.ps1') {
+    foreach ($file in 'Manage-Service.ps1','Test-Llama.ps1','Test-Inference.ps1','Test-Context.ps1','Test-ContextPlan.ps1','Test-Deployment.ps1') {
         Copy-Item -LiteralPath "$root\scripts\$file" -Destination "$stage\scripts"
     }
     Copy-Item -LiteralPath "$root\README.md","$root\deploy\service.example.json" -Destination $stage
     Copy-Item -Path "$root\docs\PHASE_*.md" -Destination "$stage\docs"
+    $null = New-Item -ItemType Directory -Path "$stage\design\phase2"
+    foreach ($file in 'schema.sql','resume.sql','verify_schema.py','example.json') {
+        Copy-Item -LiteralPath "$root\design\phase2\$file" -Destination "$stage\design\phase2"
+    }
     $hashes = foreach ($file in Get-ChildItem -LiteralPath $stage -File -Force -Recurse | Sort-Object FullName) {
         $part = [IO.Path]::GetRelativePath($stage, $file.FullName).Replace('\','/')
         if ($part -match '\.(log|db|sqlite|gguf|key|pfx|env|local\.json)$') { throw "Unexpected private file: $part" }

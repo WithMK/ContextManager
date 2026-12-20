@@ -65,7 +65,27 @@ internal sealed class InferenceGate(IChatBackend backend, CancellationToken shut
         return InferenceState.Available;
     }
 
-    public async Task<InferenceOutcome> RunAsync(ChatRequest request, byte[]? key, bool preview, CancellationToken token)
+    public Task<InferenceOutcome> RunAsync(ChatRequest request, byte[]? key, bool preview, CancellationToken token)
+        => ExecuteAsync(request.Model, key, token, async ct =>
+        {
+            var budget = await backend.MeasureAsync(request, ct);
+            ct.ThrowIfCancellationRequested();
+            var result = preview || !budget.Fits ? null : await backend.CompleteAsync(request, ct);
+            return new InferenceOutcome(budget, result);
+        });
+
+    public Task<ContextPlan> PlanAsync(PlanRequest request, byte[]? key, CancellationToken token)
+        => ExecuteAsync(request.Model, key, token, async ct =>
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            return await ContextPlanner.PlanAsync(request, backend.MeasureAsync, deadline.Token);
+        });
+
+    // One lease spans every measurement and any generation. A preview never
+    // reserves capacity for a later request.
+    private async Task<T> ExecuteAsync<T>(string model, byte[]? key, CancellationToken token,
+        Func<CancellationToken, Task<T>> operation)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, shutdown);
         bool verify;
@@ -86,20 +106,16 @@ internal sealed class InferenceGate(IChatBackend backend, CancellationToken shut
             var state = await ProbeAsync(verify, stop.Token);
             if (state == InferenceState.Unavailable) throw new BackendException(BackendFailure.Unavailable);
             if (state != InferenceState.Available) throw new BackendException(BackendFailure.Recovering);
-            if (!backend.Models.Contains(request.Model, StringComparer.Ordinal))
+            if (!backend.Models.Contains(model, StringComparer.Ordinal))
                 throw new BackendException(BackendFailure.UnknownModel);
-            // Keep measurement and generation inside one admission. A preview never
-            // reserves capacity for later, so a real request always remeasures.
-            var budget = await backend.MeasureAsync(request, stop.Token);
-            stop.Token.ThrowIfCancellationRequested();
-            var result = preview || !budget.Fits ? null : await backend.CompleteAsync(request, stop.Token);
+            var result = await operation(stop.Token);
             lock (_sync)
             {
                 stop.Token.ThrowIfCancellationRequested();
                 _cancelKey = null;
                 confirmed = true;
             }
-            return new InferenceOutcome(budget, result);
+            return result;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested && !token.IsCancellationRequested)
         {

@@ -104,6 +104,8 @@ public static class ApiServer
             ChatAsync(context, gate, preview: false));
         app.MapPost("/v1/context/preview", (HttpContext context, InferenceGate gate) =>
             ChatAsync(context, gate, preview: true));
+        app.MapPost("/v2/context/plan", (HttpContext context, InferenceGate gate) =>
+            ChatAsync(context, gate, preview: true, planOnly: true));
         return app;
     }
 
@@ -130,7 +132,7 @@ public static class ApiServer
     private static IResult InvalidCancelKey() =>
         Error(400, "invalid_cancel_token", "요청마다 새로 만든 32자리 16진수 취소 키가 필요합니다.");
 
-    private static async Task<IResult> ChatAsync(HttpContext context, InferenceGate gate, bool preview)
+    private static async Task<IResult> ChatAsync(HttpContext context, InferenceGate gate, bool preview, bool planOnly = false)
     {
         var request = context.Request;
         var token = context.RequestAborted;
@@ -139,10 +141,14 @@ public static class ApiServer
         if (!request.HasJsonContentType())
             return Error(415, "unsupported_media_type", "application/json 형식이 필요합니다.");
 
-        ChatRequest? chat;
+        ChatRequest? chat = null;
+        PlanRequest? plan = null;
         try
         {
-            chat = await JsonSerializer.DeserializeAsync<ChatRequest>(request.Body, Json, token);
+            if (planOnly)
+                plan = await JsonSerializer.DeserializeAsync<PlanRequest>(request.Body, Json, token);
+            else
+                chat = await JsonSerializer.DeserializeAsync<ChatRequest>(request.Body, Json, token);
         }
         catch (BadHttpRequestException ex) when (ex.StatusCode == 413)
         {
@@ -152,15 +158,18 @@ public static class ApiServer
         {
             return Error(400, "invalid_json", "JSON 구조, 필드 이름과 자료형을 확인하세요.");
         }
-        if (chat is null)
+        if (chat is null && plan is null)
             return Error(400, "invalid_request", "요청 본문이 필요합니다.");
-        if (chat.Validate() is { } issue)
+        if ((chat?.Validate() ?? plan?.Validate()) is { } issue)
             return Error(400, issue.Code, issue.Message, issue.Param);
         if (!ReadCancelKey(request, out var key)) return InvalidCancelKey();
 
         ChatResult result;
         try
         {
+            if (plan is not null)
+                return Results.Json(await gate.PlanAsync(plan, key, token), Json);
+            ArgumentNullException.ThrowIfNull(chat);
             var outcome = await gate.RunAsync(chat, key, preview, token);
             if (preview)
                 return Results.Json(new { chat.Model, outcome.Budget }, Json);
